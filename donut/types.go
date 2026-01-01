@@ -154,7 +154,7 @@ func (mod *DonutModule) WriteTo(w *bytes.Buffer) {
 type DonutInstance struct {
 	Len uint32 // total size of instance
 
-	//Key  DonutCrypt // decrypts instance (32 bytes total = 16+16)
+	// Key  DonutCrypt // decrypts instance (32 bytes total = 16+16)
 	KeyMk  [CipherKeyLen]byte   // master key
 	KeyCtr [CipherBlockLen]byte // counter + nonce
 
@@ -174,24 +174,34 @@ type DonutInstance struct {
 	Amsi       [8]byte  // "amsi"
 	Clr        [4]byte  // clr
 	Wldp       [8]byte  // wldp
+	Ntdll      [8]byte  // ntdll
 
 	CmdSyms [DONUT_MAX_NAME]byte // symbols related to command line
 	ExitApi [DONUT_MAX_NAME]byte // exit-related API
 
-	Bypass         uint32   // indicates behaviour of byassing AMSI/WLDP
+	Bypass  uint32 // indicates behaviour of byassing AMSI/WLDP
+	Headers uint32 // indicates whether to overwrite PE headers
+
 	WldpQuery      [32]byte // WldpQueryDynamicCodeTrust
 	WldpIsApproved [32]byte // WldpIsClassInApprovedList
 	AmsiInit       [16]byte // AmsiInitialize
 	AmsiScanBuf    [16]byte // AmsiScanBuffer
 	AmsiScanStr    [16]byte // AmsiScanString
 
-	Wscript     [8]byte  // WScript
-	Wscript_exe [12]byte // wscript.exe
+	// ETW bypass fields
+	EtwEventWrite      [16]byte // EtwEventWrite
+	EtwEventUnregister [20]byte // EtwEventUnregister
+	EtwRet64           [1]byte  // xor eax, eax; ret
+	EtwRet32           [4]byte  // xor eax, eax; ret 14h
+
+	Wscript     [8]byte   // WScript
+	Wscript_exe [12]byte  // wscript.exe
+	Decoy       [520]byte // MAX_PATH * 2 = 260 * 2 = 520
 
 	XIID_IUnknown  uuid.UUID
 	XIID_IDispatch uuid.UUID
 
-	//  GUID required to load .NET assemblies
+	// GUID required to load .NET assemblies
 	XCLSID_CLRMetaHost    uuid.UUID
 	XIID_ICLRMetaHost     uuid.UUID
 	XIID_ICLRRuntimeInfo  uuid.UUID
@@ -199,7 +209,7 @@ type DonutInstance struct {
 	XIID_ICorRuntimeHost  uuid.UUID
 	XIID_AppDomain        uuid.UUID
 
-	//  GUID required to run VBS and JS files
+	// GUID required to run VBS and JS files
 	XCLSID_ScriptLanguage        uuid.UUID // vbs or js
 	XIID_IHost                   uuid.UUID // wscript object
 	XIID_IActiveScript           uuid.UUID // engine
@@ -223,7 +233,6 @@ type DonutInstance struct {
 }
 
 func (inst *DonutInstance) WriteTo(w *bytes.Buffer) {
-	//start := w.Len()
 	WriteField(w, "Len", inst.Len)
 	WriteField(w, "KeyMk", inst.KeyMk)
 	WriteField(w, "KeyCtr", inst.KeyCtr)
@@ -244,19 +253,28 @@ func (inst *DonutInstance) WriteTo(w *bytes.Buffer) {
 	WriteField(w, "Amsi", inst.Amsi)
 	WriteField(w, "Clr", inst.Clr)
 	WriteField(w, "Wldp", inst.Wldp)
+	WriteField(w, "Ntdll", inst.Ntdll)
 
 	WriteField(w, "CmdSyms", inst.CmdSyms)
 	WriteField(w, "ExitApi", inst.ExitApi)
 
 	WriteField(w, "Bypass", inst.Bypass)
+	WriteField(w, "Headers", inst.Headers)
+
 	WriteField(w, "WldpQuery", inst.WldpQuery)
 	WriteField(w, "WldpIsApproved", inst.WldpIsApproved)
 	WriteField(w, "AmsiInit", inst.AmsiInit)
 	WriteField(w, "AmsiScanBuf", inst.AmsiScanBuf)
 	WriteField(w, "AmsiScanStr", inst.AmsiScanStr)
 
+	WriteField(w, "EtwEventWrite", inst.EtwEventWrite)
+	WriteField(w, "EtwEventUnregister", inst.EtwEventUnregister)
+	WriteField(w, "EtwRet64", inst.EtwRet64)
+	WriteField(w, "EtwRet32", inst.EtwRet32)
+
 	WriteField(w, "Wscript", inst.Wscript)
 	WriteField(w, "WscriptExe", inst.Wscript_exe)
+	WriteField(w, "Decoy", inst.Decoy)
 
 	swapUUID(w, inst.XIID_IUnknown)
 	swapUUID(w, inst.XIID_IDispatch)
@@ -302,54 +320,61 @@ var api_imports = []API_IMPORT{
 	API_IMPORT{Module: KERNEL32_DLL, Name: "Sleep"},
 	API_IMPORT{Module: KERNEL32_DLL, Name: "MultiByteToWideChar"},
 	API_IMPORT{Module: KERNEL32_DLL, Name: "GetUserDefaultLCID"},
-	API_IMPORT{Module: KERNEL32_DLL, Name: "WaitForSingleObject"}, //10
+	API_IMPORT{Module: KERNEL32_DLL, Name: "WaitForSingleObject"}, // 10
 	API_IMPORT{Module: KERNEL32_DLL, Name: "CreateThread"},
 	API_IMPORT{Module: KERNEL32_DLL, Name: "GetThreadContext"},
 	API_IMPORT{Module: KERNEL32_DLL, Name: "GetCurrentThread"},
-	API_IMPORT{Module: KERNEL32_DLL, Name: "GetCommandLineA"},
-	API_IMPORT{Module: KERNEL32_DLL, Name: "GetCommandLineW"}, // 15
+	API_IMPORT{Module: KERNEL32_DLL, Name: "GetCurrentProcess"},
+	API_IMPORT{Module: KERNEL32_DLL, Name: "GetCommandLineA"}, // 15
+	API_IMPORT{Module: KERNEL32_DLL, Name: "GetCommandLineW"},
+	API_IMPORT{Module: KERNEL32_DLL, Name: "HeapAlloc"},
+	API_IMPORT{Module: KERNEL32_DLL, Name: "HeapReAlloc"},
+	API_IMPORT{Module: KERNEL32_DLL, Name: "GetProcessHeap"},
+	API_IMPORT{Module: KERNEL32_DLL, Name: "HeapFree"}, // 20
+	API_IMPORT{Module: KERNEL32_DLL, Name: "GetLastError"},
+	API_IMPORT{Module: KERNEL32_DLL, Name: "CloseHandle"},
 
-	API_IMPORT{Module: SHELL32_DLL, Name: "CommandLineToArgvW"},
+	API_IMPORT{Module: SHELL32_DLL, Name: "CommandLineToArgvW"}, // 23
 
-	API_IMPORT{Module: OLEAUT32_DLL, Name: "SafeArrayCreate"},
+	API_IMPORT{Module: OLEAUT32_DLL, Name: "SafeArrayCreate"}, // 24
 	API_IMPORT{Module: OLEAUT32_DLL, Name: "SafeArrayCreateVector"},
 	API_IMPORT{Module: OLEAUT32_DLL, Name: "SafeArrayPutElement"},
-	API_IMPORT{Module: OLEAUT32_DLL, Name: "SafeArrayDestroy"}, // 20
+	API_IMPORT{Module: OLEAUT32_DLL, Name: "SafeArrayDestroy"},
 	API_IMPORT{Module: OLEAUT32_DLL, Name: "SafeArrayGetLBound"},
 	API_IMPORT{Module: OLEAUT32_DLL, Name: "SafeArrayGetUBound"},
-	API_IMPORT{Module: OLEAUT32_DLL, Name: "SysAllocString"},
+	API_IMPORT{Module: OLEAUT32_DLL, Name: "SysAllocString"}, // 30
 	API_IMPORT{Module: OLEAUT32_DLL, Name: "SysFreeString"},
-	API_IMPORT{Module: OLEAUT32_DLL, Name: "LoadTypeLib"}, // 25
+	API_IMPORT{Module: OLEAUT32_DLL, Name: "LoadTypeLib"},
 
-	API_IMPORT{Module: WININET_DLL, Name: "InternetCrackUrlA"},
+	API_IMPORT{Module: WININET_DLL, Name: "InternetCrackUrlA"}, // 33
 	API_IMPORT{Module: WININET_DLL, Name: "InternetOpenA"},
-	API_IMPORT{Module: WININET_DLL, Name: "InternetConnectA"},
+	API_IMPORT{Module: WININET_DLL, Name: "InternetConnectA"}, // 35
 	API_IMPORT{Module: WININET_DLL, Name: "InternetSetOptionA"},
-	API_IMPORT{Module: WININET_DLL, Name: "InternetReadFile"}, // 30
+	API_IMPORT{Module: WININET_DLL, Name: "InternetReadFile"},
 	API_IMPORT{Module: WININET_DLL, Name: "InternetCloseHandle"},
 	API_IMPORT{Module: WININET_DLL, Name: "HttpOpenRequestA"},
-	API_IMPORT{Module: WININET_DLL, Name: "HttpSendRequestA"},
+	API_IMPORT{Module: WININET_DLL, Name: "HttpSendRequestA"}, // 40
 	API_IMPORT{Module: WININET_DLL, Name: "HttpQueryInfoA"},
 
-	API_IMPORT{Module: MSCOREE_DLL, Name: "CorBindToRuntime"}, // 35
+	API_IMPORT{Module: MSCOREE_DLL, Name: "CorBindToRuntime"}, // 42
 	API_IMPORT{Module: MSCOREE_DLL, Name: "CLRCreateInstance"},
 
-	API_IMPORT{Module: OLE32_DLL, Name: "CoInitializeEx"},
+	API_IMPORT{Module: OLE32_DLL, Name: "CoInitializeEx"}, // 44
 	API_IMPORT{Module: OLE32_DLL, Name: "CoCreateInstance"},
 	API_IMPORT{Module: OLE32_DLL, Name: "CoUninitialize"},
 
-	API_IMPORT{Module: NTDLL_DLL, Name: "RtlEqualUnicodeString"}, // 40
+	API_IMPORT{Module: NTDLL_DLL, Name: "RtlEqualUnicodeString"}, // 47
 	API_IMPORT{Module: NTDLL_DLL, Name: "RtlEqualString"},
 	API_IMPORT{Module: NTDLL_DLL, Name: "RtlUnicodeStringToAnsiString"},
-	API_IMPORT{Module: NTDLL_DLL, Name: "RtlInitUnicodeString"},
+	API_IMPORT{Module: NTDLL_DLL, Name: "RtlInitUnicodeString"}, // 50
 	API_IMPORT{Module: NTDLL_DLL, Name: "RtlExitUserThread"},
-	API_IMPORT{Module: NTDLL_DLL, Name: "RtlExitUserProcess"}, // 45
+	API_IMPORT{Module: NTDLL_DLL, Name: "RtlExitUserProcess"},
 	API_IMPORT{Module: NTDLL_DLL, Name: "RtlCreateUnicodeString"},
 	API_IMPORT{Module: NTDLL_DLL, Name: "RtlGetCompressionWorkSpaceSize"},
-	API_IMPORT{Module: NTDLL_DLL, Name: "RtlDecompressBuffer"},
+	API_IMPORT{Module: NTDLL_DLL, Name: "RtlDecompressBuffer"}, // 55
 	API_IMPORT{Module: NTDLL_DLL, Name: "NtContinue"},
 
-	API_IMPORT{Module: KERNEL32_DLL, Name: "AddVectoredExceptionHandler"}, // 50
+	API_IMPORT{Module: KERNEL32_DLL, Name: "AddVectoredExceptionHandler"}, // 57
 	API_IMPORT{Module: KERNEL32_DLL, Name: "RemoveVectoredExceptionHandler"},
 }
 

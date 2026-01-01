@@ -242,7 +242,7 @@ func CreateInstance(config *DonutConfig) (*bytes.Buffer, error) {
 
 	inst := new(DonutInstance)
 	modLen := uint32(config.ModuleData.Len()) // ModuleData is mod struct + input file
-	instLen := uint32(3312 + 352 + 8)         //todo: that's how big it is in the C version...
+	instLen := uint32(3312 + 352 + 8 + 573)   //todo: that's how big it is in the C version...
 	inst.Bypass = uint32(config.Bypass)
 
 	// if this is a PIC instance, add the size of module
@@ -369,6 +369,19 @@ func CreateInstance(config *DonutConfig) (*bytes.Buffer, error) {
 	copy(inst.AmsiInit[:], "AmsiInitialize")
 	copy(inst.AmsiScanBuf[:], "AmsiScanBuffer")
 	copy(inst.AmsiScanStr[:], "AmsiScanString")
+
+	// NTDLL string for ETW bypass
+	copy(inst.Ntdll[:], "ntdll")
+
+	// ETW bypass strings
+	copy(inst.EtwEventWrite[:], "EtwEventWrite")
+	copy(inst.EtwEventUnregister[:], "EtwEventUnregister")
+	// ETW bypass opcodes
+	inst.EtwRet64[0] = 0xC3                                // ret
+	copy(inst.EtwRet32[:], []byte{0x33, 0xC0, 0xC2, 0x14}) // xor eax, eax; ret 14h
+
+	// Headers option (0 = do not overwrite headers)
+	inst.Headers = 0
 
 	// stuff for PE loader
 	if len(config.Parameters) > 0 {
