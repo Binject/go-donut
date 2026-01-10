@@ -1,13 +1,14 @@
 package main
 
 import (
-	"io/ioutil"
 	"log"
+  "io"
+	"io/ioutil"
 	"os"
 	"strconv"
 	"strings"
 
-	"github.com/Binject/go-donut/donut"
+	"github.com/darktoolz/go-donut/donut"
 	"github.com/akamensky/argparse"
 )
 
@@ -37,6 +38,8 @@ func main() {
 		Help: "Create a new thread for loader. Optionally execute original entrypoint of host process."})
 	action := parser.Int("x", "exit", &argparse.Options{Required: false,
 		Default: 1, Help: "Exiting. 1=exit thread, 2=exit process"})
+	iformat := parser.String("s", "if", &argparse.Options{Required: false,
+		Default: "dll", Help: "Input format: dll (default), exe, dllnet, exenet, xsl, js, vbs"})
 
 	//  -FILE OPTIONS-
 	className := parser.String("c", "class", &argparse.Options{Required: false,
@@ -61,6 +64,11 @@ func main() {
 		Help: ".NET assembly, EXE, DLL, VBS, JS or XSL file to execute in-memory."})
 
 	verbose := parser.Flag("v", "verbose", &argparse.Options{Required: false, Help: "Show verbose output."})
+	quiet := parser.Flag("q", "quiet", &argparse.Options{Required: false, Help: "No output."})
+
+  if *quiet {
+    log.SetOutput(io.Discard)
+  }
 
 	if err := parser.Parse(os.Args); err != nil || *srcFile == "" {
 		log.Println(parser.Usage(err))
@@ -79,7 +87,7 @@ func main() {
 
 	var donutArch donut.DonutArch
 	switch strings.ToLower(*archStr) {
-	case "x32", "386":
+	case "x32", "386", "x86":
 		donutArch = donut.X32
 	case "x64", "amd64":
 		donutArch = donut.X64
@@ -90,6 +98,8 @@ func main() {
 	}
 
 	config := new(donut.DonutConfig)
+  config.Quiet   = *quiet
+	config.Verbose = !*quiet && *verbose
 	config.Arch = donutArch
 	config.Entropy = uint32(*entropy)
 	config.OEP = oep
@@ -110,7 +120,7 @@ func main() {
 	config.ModuleName = *moduleName
 	config.Compress = uint32(*zFlag)
 	config.Format = uint32(*format)
-	config.Verbose = *verbose
+	config.Type = 0
 
 	if *tFlag {
 		config.Thread = 1
@@ -118,6 +128,26 @@ func main() {
 	if *wFlag { // convert command line to unicode? only applies to unmanaged DLL function
 		config.Unicode = 1
 	}
+
+  if *iformat != "" {
+    switch strings.ToLower(*iformat) {
+      case "exe":
+        config.Type = donut.DONUT_MODULE_EXE
+      case "dll":
+        config.Type = donut.DONUT_MODULE_DLL
+      case "exenet":
+        config.Type = donut.DONUT_MODULE_NET_EXE
+      case "dllnet":
+        config.Type = donut.DONUT_MODULE_NET_DLL
+      case "xsl":
+        config.Type = donut.DONUT_MODULE_XSL
+      case "js":
+        config.Type = donut.DONUT_MODULE_JS
+      case "vbs":
+        config.Type = donut.DONUT_MODULE_VBS
+    }
+  }
+
 	config.ExitOpt = uint32(*action)
 
 	if *srcFile == "" {
@@ -131,19 +161,23 @@ func main() {
 	} else {
 		payload, err := donut.ShellcodeFromFile(*srcFile, config)
 		if err == nil {
-			f, err := os.Create(*dstFile)
-			if err != nil {
-				log.Fatal(err)
-			}
-			defer f.Close()
-			if _, err = payload.WriteTo(f); err != nil {
-				log.Fatal(err)
-			}
+      if *dstFile == "-" {
+        payload.WriteTo(os.Stdout)
+      } else {
+  			f, err := os.Create(*dstFile)
+	  		if err != nil {
+			  	log.Fatal(err)
+		  	}
+  			defer f.Close()
+	  		if _, err = payload.WriteTo(f); err != nil {
+		  		log.Fatal(err)
+			  }
+      }
 		}
 	}
 	if err != nil {
 		log.Println(err)
-	} else {
+	} else if !config.Quiet {
 		log.Println("Done!")
 	}
 }
